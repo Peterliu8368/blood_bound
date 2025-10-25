@@ -261,7 +261,10 @@ class SocketService {
   // 监听游戏状态更新
   onGameStateUpdated(callback: GameStateUpdatedCallback): void {
     if (this.socket) {
-      this.socket.on(SOCKET_EVENTS.GAME_STATE_UPDATED, callback);
+      this.socket.on(SOCKET_EVENTS.GAME_STATE_UPDATED, (gameState) => {
+        logger.log('收到 gameStateUpdated 事件:', gameState);
+        callback(gameState);
+      });
     }
   }
 

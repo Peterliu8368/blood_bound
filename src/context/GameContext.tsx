@@ -1,5 +1,6 @@
 import { createContext, useContext, useReducer, useEffect, ReactNode } from 'react'
 import { PlayerActionType, PlayerActionDataPayload } from '../types/socketTypes'
+import { Player } from '../types/gameTypes'
 import { ApiService } from '../utils/apiService'
 import { socketService } from '../utils/socketService'
 import { logger } from '../utils/logger'
@@ -25,6 +26,7 @@ type GameAction =
   | { type: 'SET_GAME_PHASE'; payload: 'setup' | 'playing' | 'ended' }
   | { type: 'SET_CURRENT_TURN'; payload: number }
   | { type: 'UPDATE_GAME_DATA'; payload: any }
+  | { type: 'UPDATE_PLAYER_STATUS'; payload: { playerId: number; isOnline: boolean } }
   | { type: 'SET_CONNECTION_STATUS'; payload: boolean }
   | { type: 'SET_ERROR'; payload: string | null }
   | { type: 'RESET_GAME' }
@@ -73,19 +75,50 @@ function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         currentTurn: action.payload,
       }
-    case 'UPDATE_GAME_DATA':
+    case 'UPDATE_GAME_DATA': {
+      if (!action.payload) {
+        logger.warn('UPDATE_GAME_DATA - payload 为空，忽略此次更新')
+        return state
+      }
+
+      const incomingPlayers = Array.isArray(action.payload.players) ? action.payload.players : null
+      const fallbackPlayers = state.gameData?.players ?? null
+
+      if ((!incomingPlayers || incomingPlayers.length === 0) && !fallbackPlayers) {
+        logger.warn('UPDATE_GAME_DATA - 缺少玩家数据且无可用缓存，忽略此次更新')
+        return state
+      }
+
+      const playersToUse = incomingPlayers && incomingPlayers.length > 0 ? incomingPlayers : fallbackPlayers!
+
       // 创建深层新对象引用，确保 React 能检测到变化
-      const newGameData = action.payload ? {
+      const newGameData = {
+        ...state.gameData,
         ...action.payload,
-        // 确保 players 数组也是新的引用
-        players: action.payload.players ? [...action.payload.players] : []
-      } : null
+        players: playersToUse.map((player: Player) => ({ ...player })),
+      }
 
       logger.log('UPDATE_GAME_DATA - 新游戏数据:', newGameData)
 
       return {
         ...state,
         gameData: newGameData,
+      }
+    }
+    case 'UPDATE_PLAYER_STATUS':
+      if (!state.gameData || !state.gameData.players) {
+        return state
+      }
+      return {
+        ...state,
+        gameData: {
+          ...state.gameData,
+          players: state.gameData.players.map((player: Player) =>
+            player.id === action.payload.playerId
+              ? { ...player, isOnline: action.payload.isOnline, lastSeen: Date.now() }
+              : player
+          ),
+        },
       }
     case 'SET_CONNECTION_STATUS':
       return {
@@ -215,19 +248,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
       // 监听玩家在线状态变化
       socketService.onPlayerStatusChanged((data) => {
         logger.log('主持人收到玩家状态变化:', data);
-        // 更新玩家在线状态
-        if (roomId) {
-          // 通过 dispatch 更新本地状态
-          dispatch({
-            type: 'UPDATE_GAME_DATA',
-            payload: {
-              ...state.gameData,
-              players: state.gameData?.players?.map((p: any) =>
-                p.id === data.playerId ? { ...p, isOnline: data.isOnline, lastSeen: Date.now() } : p
-              )
-            }
-          });
-        }
+        dispatch({
+          type: 'UPDATE_PLAYER_STATUS',
+          payload: { playerId: data.playerId, isOnline: data.isOnline }
+        })
       })
 
       return roomId
@@ -320,18 +344,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
       // 监听玩家在线状态变化
       socketService.onPlayerStatusChanged((data) => {
         logger.log('玩家状态变化:', data);
-        // 更新玩家在线状态
-        if (state.gameData && state.gameData.players) {
-          const updatedPlayers = state.gameData.players.map((p: any) =>
-            p.id === data.playerId ? { ...p, isOnline: data.isOnline, lastSeen: Date.now() } : p
-          );
-
-          // 触发状态更新
-          dispatch({
-            type: 'UPDATE_GAME_DATA',
-            payload: { ...state.gameData, players: updatedPlayers }
-          });
-        }
+        dispatch({
+          type: 'UPDATE_PLAYER_STATUS',
+          payload: { playerId: data.playerId, isOnline: data.isOnline }
+        })
       })
 
       // 设置连接状态
@@ -495,6 +511,14 @@ export function GameProvider({ children }: { children: ReactNode }) {
           socketService.onGameStateUpdated((gameState) => {
             logger.log('主持人收到游戏状态更新:', gameState)
             dispatch({ type: 'UPDATE_GAME_DATA', payload: gameState })
+          })
+
+          socketService.onPlayerStatusChanged((data) => {
+            logger.log('主持人收到玩家状态变化:', data)
+            dispatch({
+              type: 'UPDATE_PLAYER_STATUS',
+              payload: { playerId: data.playerId, isOnline: data.isOnline }
+            })
           })
 
           dispatch({ type: 'SET_CONNECTION_STATUS', payload: true })
